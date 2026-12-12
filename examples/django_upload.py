@@ -6,8 +6,9 @@ A single-file Django app. Run it from the repository root:
     python examples/django_upload.py runserver
     curl -F file=@invoice.pdf http://127.0.0.1:8000/documents
 
-Django isn't a filevet dependency. The view has no authentication and is exempt from CSRF
-checks so that curl works; add both before using it behind a real application.
+Django isn't a filevet dependency. The view has no authentication. No CSRF middleware is
+configured here; csrf_exempt keeps curl working if you copy the view into a project that
+has it. Add authentication and CSRF protection before using it in a real application.
 """
 
 import secrets
@@ -39,7 +40,8 @@ class SizeLimit(FileUploadHandler):
     def receive_data_chunk(self, raw_data: bytes, start: int) -> bytes:
         self.received += len(raw_data)
         if self.received > MAX_BYTES:
-            self.request.upload_too_large = True  # type: ignore[union-attr]
+            self.request.upload_too_large = True
+            # Django still reads and discards the rest of the body; it just isn't kept.
             raise StopUpload(connection_reset=False)
         return raw_data
 
@@ -65,8 +67,12 @@ if not settings.configured:
 @csrf_exempt
 @require_POST
 def upload(request: HttpRequest) -> JsonResponse:
+    try:
+        length = int(request.META.get("CONTENT_LENGTH") or 0)
+    except ValueError:
+        return JsonResponse({"detail": "invalid Content-Length"}, status=400)
     # The in-memory handler steps aside for bigger requests, so refuse them up front.
-    if int(request.META.get("CONTENT_LENGTH") or 0) > settings.FILE_UPLOAD_MAX_MEMORY_SIZE:
+    if length > settings.FILE_UPLOAD_MAX_MEMORY_SIZE:
         return JsonResponse({"detail": "file too large"}, status=413)
     try:
         file = request.FILES.get("file")
